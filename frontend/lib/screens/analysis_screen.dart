@@ -1,36 +1,41 @@
 /*
- * CipherMind analysis result screen — cyberpunk theme.
- * Animated sequence: ciphertext fade-in → scan sweep → typewriter decode reveal.
+ * CipherMind analysis result screen — Precision Cryptanalysis Theater.
+ * Choreographed animation sequence:
+ *   1. Cracking Chamber (live rotor + solver pipeline during API/polling)
+ *   2. Encrypted Card entrance + full-bounds Spectral Scan Sweep
+ *   3. Scramble-to-Plaintext lock-in wave + animated score arc
+ *   4. Staggered telemetry cascade (Multi-layer chain, IoC/Frequency chart, AI, Candidates)
  */
 
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/api_client.dart';
 import '../core/constants.dart';
+import '../core/theme.dart';
 import '../models/analysis_result.dart';
-import 'home_screen.dart' show apiClientProvider, DotGridPainter;
-
-// ── Design tokens (same as home_screen) ──────────────────────────────────────
-const _bg      = Color(0xFF06080F);
-const _card    = Color(0xFF131622);
-const _purple  = Color(0xFF7C3AED);
-const _cyan    = Color(0xFF06B6D4);
-const _green   = Color(0xFF10B981);
-const _amber   = Color(0xFFF59E0B);
-const _text    = Color(0xFFF1F5F9);
-const _subtext = Color(0xFF64748B);
-const _border  = Color(0xFF1E2130);
+import '../providers/session_provider.dart';
+import '../widgets/crypto_animations.dart';
+import '../widgets/statistical_telemetry.dart';
 
 class AnalysisScreen extends ConsumerStatefulWidget {
   final String? jobId;
   final Map<String, dynamic>? inlineResult;
+  final String? playgroundCiphertext;
 
-  const AnalysisScreen({super.key, this.jobId, this.inlineResult})
-      : assert(jobId != null || inlineResult != null);
+  const AnalysisScreen({
+    super.key,
+    this.jobId,
+    this.inlineResult,
+    this.playgroundCiphertext,
+  }) : assert(
+          jobId != null ||
+              inlineResult != null ||
+              playgroundCiphertext != null,
+        );
 
   @override
   ConsumerState<AnalysisScreen> createState() => _AnalysisScreenState();
@@ -45,120 +50,216 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
   Timer? _timer;
   bool _showOthers = false;
 
-  late AnimationController _bgController;
-  late AnimationController _cipherFadeCtrl;   // encrypted block fade-in
-  late AnimationController _scanCtrl;          // scan line sweep
-  late AnimationController _decodeCtrl;        // decoded card slide-in
-  late AnimationController _typewriterCtrl;    // letter-by-letter text
-  late AnimationController _chipsCtrl;         // chips + others fade-in
-  late AnimationController _pulseCtrl;         // glow pulse on decode card
+  late final AnimationController _cipherCtrl;
+  late final AnimationController _scanCtrl;
+  late final AnimationController _decodeCtrl;
+  late final AnimationController _scrambleCtrl;
+  late final AnimationController _telemetryCtrl;
+  late final AnimationController _pulseCtrl;
 
-  late Animation<double> _cipherFade;
-  late Animation<double> _scanPos;             // 0→1 top→bottom of card
-  late Animation<double> _scanFade;
-  late Animation<Offset> _decodeSlide;
-  late Animation<double> _decodeFade;
-  late Animation<double> _chipsFade;
-  late Animation<double> _glowPulse;
+  late final Animation<double> _cipherFade;
+  late final Animation<double> _scanProgress;
+  late final Animation<Offset> _decodeSlide;
+  late final Animation<double> _decodeFade;
+  late final Animation<double> _scrambleProgress;
+  late final Animation<double> _telemetryProgress;
+  late final Animation<double> _glowPulse;
 
   @override
   void initState() {
     super.initState();
     _setupAnimations();
+
     if (widget.inlineResult != null) {
       _result = AnalysisResult.fromJson(widget.inlineResult!);
       _loading = false;
       _playSequence();
+    } else if (widget.playgroundCiphertext != null) {
+      _runPlayground();
     } else {
       _fetchJob();
     }
   }
 
   void _setupAnimations() {
-    _bgController = AnimationController(vsync: this, duration: const Duration(seconds: 6))..repeat();
-
-    _cipherFadeCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 500));
-    _cipherFade = CurvedAnimation(parent: _cipherFadeCtrl, curve: Curves.easeOut);
-
-    _scanCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 700));
-    _scanPos = CurvedAnimation(parent: _scanCtrl, curve: Curves.easeInOut);
-    _scanFade = Tween<double>(begin: 1.0, end: 0.0).animate(
-      CurvedAnimation(parent: _scanCtrl, curve: const Interval(0.75, 1.0, curve: Curves.easeOut)),
+    _cipherCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 420),
     );
+    _cipherFade = CurvedAnimation(parent: _cipherCtrl, curve: Curves.easeOut);
 
-    _decodeCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 500));
-    _decodeSlide = Tween<Offset>(begin: const Offset(0, 0.25), end: Offset.zero).animate(
+    _scanCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 780),
+    );
+    _scanProgress = CurvedAnimation(parent: _scanCtrl, curve: Curves.easeInOutCubic);
+
+    _decodeCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 480),
+    );
+    _decodeSlide = Tween<Offset>(
+      begin: const Offset(0, 0.14),
+      end: Offset.zero,
+    ).animate(
       CurvedAnimation(parent: _decodeCtrl, curve: Curves.easeOutCubic),
     );
     _decodeFade = CurvedAnimation(parent: _decodeCtrl, curve: Curves.easeOut);
 
-    _typewriterCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200));
+    _scrambleCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1200),
+    );
+    _scrambleProgress = CurvedAnimation(
+      parent: _scrambleCtrl,
+      curve: Curves.easeOutCubic,
+    );
 
-    _chipsCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 400));
-    _chipsFade = CurvedAnimation(parent: _chipsCtrl, curve: Curves.easeOut);
+    _telemetryCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 850),
+    );
+    _telemetryProgress = CurvedAnimation(
+      parent: _telemetryCtrl,
+      curve: Curves.easeOutCubic,
+    );
 
-    _pulseCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2000))..repeat(reverse: true);
-    _glowPulse = Tween<double>(begin: 8.0, end: 24.0).animate(
+    _pulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2200),
+    )..repeat(reverse: true);
+    _glowPulse = Tween<double>(begin: 10.0, end: 26.0).animate(
       CurvedAnimation(parent: _pulseCtrl, curve: Curves.easeInOut),
     );
   }
 
-  Future<void> _playSequence() async {
-    final top = _result?.candidates.firstOrNull;
-    final textLen = top?.plaintext.length ?? 0;
+  Future<void> _runPlayground() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
 
-    // Typewriter duration scales with text length (min 600ms, max 2s)
-    final twDuration = Duration(milliseconds: (textLen * 18).clamp(600, 2000));
-    _typewriterCtrl.duration = twDuration;
+    final stopwatch = Stopwatch()..start();
+    try {
+      final api = ref.read(apiClientProvider);
+      final data = await api.playground(widget.playgroundCiphertext!);
+      // Ensure the Cracking Chamber plays for at least a crisp 650ms beat
+      // so fast responses feel deliberate rather than jarring.
+      const minBeat = Duration(milliseconds: 650);
+      if (stopwatch.elapsed < minBeat) {
+        await Future.delayed(minBeat - stopwatch.elapsed);
+      }
+      if (!mounted) return;
 
-    await Future.delayed(const Duration(milliseconds: 150));
-    _cipherFadeCtrl.forward();
+      ref
+          .read(localHistoryProvider.notifier)
+          .add(widget.playgroundCiphertext!, data);
 
-    await Future.delayed(const Duration(milliseconds: 600));
-    _scanCtrl.forward();
-
-    await Future.delayed(const Duration(milliseconds: 850));
-    _decodeCtrl.forward();
-    _typewriterCtrl.forward();
-
-    await Future.delayed(Duration(milliseconds: twDuration.inMilliseconds + 200));
-    _chipsCtrl.forward();
+      setState(() {
+        _result = AnalysisResult.fromJson(data);
+        _loading = false;
+      });
+      _playSequence();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = ApiClient.formatError(e);
+      });
+    }
   }
 
   Future<void> _fetchJob() async {
     if (_pollCount > AppConstants.maxPollAttempts) {
-      setState(() { _loading = false; _error = 'Taking too long. Please try again.'; });
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = 'Analysis timed out. Please try again.';
+        });
+      }
       return;
     }
     try {
       final api = ref.read(apiClientProvider);
       final data = await api.getAnalysisJob(widget.jobId!);
       final job = AnalysisJob.fromJson(data);
+      if (!mounted) return;
       setState(() => _pollCount++);
+
       if (job.isPending) {
-        _timer = Timer(Duration(milliseconds: AppConstants.pollIntervalMs), _fetchJob);
+        _timer = Timer(
+          const Duration(milliseconds: AppConstants.pollIntervalMs),
+          _fetchJob,
+        );
       } else {
         setState(() {
           _loading = false;
           _result = job.result;
-          if (job.isFailed) _error = 'Analysis failed on server.';
+          if (job.isFailed) _error = 'Analysis failed on the server.';
         });
         if (_result != null) _playSequence();
       }
     } catch (e) {
-      setState(() { _loading = false; _error = 'Failed: $e'; });
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = ApiClient.formatError(e);
+        });
+      }
     }
+  }
+
+  Future<void> _playSequence() async {
+    final top = _effectiveTopCandidate;
+    final textLen = top?.plaintext.length ?? 0;
+
+    final scrambleMs = (textLen * 14).clamp(700, 1750);
+    _scrambleCtrl.duration = Duration(milliseconds: scrambleMs);
+
+    _cipherCtrl.reset();
+    _scanCtrl.reset();
+    _decodeCtrl.reset();
+    _scrambleCtrl.reset();
+    _telemetryCtrl.reset();
+
+    await Future.delayed(const Duration(milliseconds: 80));
+    if (!mounted) return;
+    _cipherCtrl.forward();
+
+    await Future.delayed(const Duration(milliseconds: 220));
+    if (!mounted) return;
+    _scanCtrl.forward();
+
+    await Future.delayed(const Duration(milliseconds: 420));
+    if (!mounted) return;
+    _decodeCtrl.forward();
+    _scrambleCtrl.forward();
+
+    await Future.delayed(Duration(milliseconds: (scrambleMs * 0.55).round()));
+    if (!mounted) return;
+    _telemetryCtrl.forward();
+  }
+
+  void _replayDecodeAnimation() {
+    if (!mounted) return;
+    _scanCtrl.forward(from: 0);
+    _scrambleCtrl.forward(from: 0);
+  }
+
+  CipherCandidate? get _effectiveTopCandidate {
+    final r = _result;
+    if (r == null) return null;
+    return r.promotedMultilayerCandidate ?? r.candidates.firstOrNull;
   }
 
   @override
   void dispose() {
     _timer?.cancel();
-    _bgController.dispose();
-    _cipherFadeCtrl.dispose();
+    _cipherCtrl.dispose();
     _scanCtrl.dispose();
     _decodeCtrl.dispose();
-    _typewriterCtrl.dispose();
-    _chipsCtrl.dispose();
+    _scrambleCtrl.dispose();
+    _telemetryCtrl.dispose();
     _pulseCtrl.dispose();
     super.dispose();
   }
@@ -166,27 +267,58 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: _bg,
+      backgroundColor: AppTheme.bg,
       appBar: AppBar(
-        backgroundColor: _bg,
+        backgroundColor: Colors.transparent,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new, color: _subtext, size: 18),
+          icon: const Icon(
+            Icons.arrow_back_ios_new_rounded,
+            color: AppTheme.textSecondary,
+            size: 18,
+          ),
           onPressed: () => Navigator.pop(context),
         ),
         title: ShaderMask(
-          shaderCallback: (r) => const LinearGradient(colors: [_purple, _cyan])
-              .createShader(r),
-          child: const Text('CIPHERMIND',
-              style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w900, letterSpacing: 3)),
+          shaderCallback: (r) => const LinearGradient(
+            colors: [AppTheme.purple, AppTheme.cyanBright],
+          ).createShader(r),
+          child: const Text(
+            'CIPHERMIND',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 15,
+              fontWeight: FontWeight.w900,
+              letterSpacing: 3.5,
+            ),
+          ),
         ),
         centerTitle: true,
+        actions: [
+          if (!_loading && _result != null && _effectiveTopCandidate != null)
+            IconButton(
+              tooltip: 'Replay decryption animation',
+              icon: const Icon(
+                Icons.replay_rounded,
+                color: AppTheme.textSecondary,
+                size: 20,
+              ),
+              onPressed: _replayDecodeAnimation,
+            ),
+        ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(1),
           child: Container(
             height: 1,
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(colors: [Colors.transparent, _purple, Colors.transparent]),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  Colors.transparent,
+                  AppTheme.purple.withValues(alpha: 0.5),
+                  AppTheme.primaryCyan.withValues(alpha: 0.5),
+                  Colors.transparent,
+                ],
+              ),
             ),
           ),
         ),
@@ -194,10 +326,7 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
       body: Stack(
         children: [
           Positioned.fill(
-            child: AnimatedBuilder(
-              animation: _bgController,
-              builder: (_, __) => CustomPaint(painter: DotGridPainter(_bgController.value)),
-            ),
+            child: CipherFieldBackground(intensity: _loading ? 0.95 : 0.32),
           ),
           _buildBody(),
         ],
@@ -207,249 +336,370 @@ class _AnalysisScreenState extends ConsumerState<AnalysisScreen>
 
   Widget _buildBody() {
     if (_error != null) return _buildError();
-    if (_loading)       return _buildLoading();
+    if (_loading) return _buildLoading();
     final result = _result;
-    if (result == null || result.candidates.isEmpty) return _buildNoResult();
+    if (result == null ||
+        (result.candidates.isEmpty && result.multilayerChains.isEmpty)) {
+      return _buildNoResult();
+    }
     return _buildResult(result);
   }
 
-  // ── Loading ────────────────────────────────────────────────────────────────
-
   Widget _buildLoading() {
     return Center(
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        AnimatedBuilder(
-          animation: _pulseCtrl,
-          builder: (_, __) => Container(
-            width: 72, height: 72,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: _purple.withOpacity(0.1),
-              border: Border.all(color: _purple.withOpacity(0.5)),
-              boxShadow: [BoxShadow(color: _purple.withOpacity(0.3), blurRadius: _glowPulse.value, spreadRadius: 2)],
-            ),
-            child: const Icon(Icons.lock_open_outlined, color: _purple, size: 30),
-          ),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: CrackingStageStepper(
+          ciphertextPreview: widget.playgroundCiphertext ?? '',
+          isPollingJob: widget.jobId != null,
         ),
-        const SizedBox(height: 20),
-        const Text('Cracking the cipher…',
-            style: TextStyle(color: _text, fontSize: 15, fontWeight: FontWeight.w600)),
-        const SizedBox(height: 6),
-        const Text('Running statistical analysis and all cipher solvers',
-            style: TextStyle(color: _subtext, fontSize: 12), textAlign: TextAlign.center),
-        const SizedBox(height: 28),
-        SizedBox(
-          width: 160,
-          child: LinearProgressIndicator(
-            backgroundColor: _border,
-            valueColor: const AlwaysStoppedAnimation(_purple),
-          ),
-        ),
-      ]),
+      ),
     );
   }
-
-  // ── Error ──────────────────────────────────────────────────────────────────
 
   Widget _buildError() {
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Icon(Icons.lock_outline, color: Color(0xFFF87171), size: 48),
-          const SizedBox(height: 16),
-          Text(_error!, style: const TextStyle(color: Color(0xFFF87171), fontSize: 13), textAlign: TextAlign.center),
-          const SizedBox(height: 24),
-          _GlowButton(label: 'Go Back', onTap: () => Navigator.pop(context)),
-        ]),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: Container(
+            padding: const EdgeInsets.all(24),
+            decoration: AppTheme.glassPanel(
+              color: AppTheme.card,
+              borderColor: AppTheme.errorRed.withValues(alpha: 0.35),
+              radius: 18,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.gpp_bad_outlined,
+                  color: AppTheme.errorRed,
+                  size: 46,
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'Decryption Interrupted',
+                  style: TextStyle(
+                    color: AppTheme.textPrimary,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  _error!,
+                  style: const TextStyle(
+                    color: AppTheme.textSecondary,
+                    fontSize: 13,
+                    height: 1.5,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 22),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 10,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    if (widget.playgroundCiphertext != null)
+                      _ActionGlowButton(
+                        label: 'Retry',
+                        icon: Icons.refresh_rounded,
+                        onTap: _runPlayground,
+                      ),
+                    OutlinedButton(
+                      onPressed: () => Navigator.pop(context),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.textPrimary,
+                        side: const BorderSide(color: AppTheme.borderStrong),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 22,
+                          vertical: 13,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      child: const Text('Back to Studio'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
 
   Widget _buildNoResult() {
     return Center(
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        const Icon(Icons.search_off, color: _subtext, size: 48),
-        const SizedBox(height: 16),
-        const Text('No decryption found.', style: TextStyle(color: _subtext, fontSize: 14)),
-        const SizedBox(height: 24),
-        _GlowButton(label: 'Try Again', onTap: () => Navigator.pop(context)),
-      ]),
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.search_off_rounded, color: AppTheme.textMuted, size: 48),
+            const SizedBox(height: 16),
+            const Text(
+              'No high-signal decryption candidate found.',
+              style: TextStyle(color: AppTheme.textSecondary, fontSize: 14),
+            ),
+            const SizedBox(height: 22),
+            _ActionGlowButton(
+              label: 'Try Another Cipher',
+              icon: Icons.arrow_back_rounded,
+              onTap: () => Navigator.pop(context),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
-  // ── Main result ────────────────────────────────────────────────────────────
-
   Widget _buildResult(AnalysisResult result) {
-    final top = result.candidates.first;
-    final others = result.candidates.skip(1).toList();
+    final promoted = result.promotedMultilayerCandidate;
+    final top = promoted ?? result.candidates.first;
+    final others = promoted != null
+        ? result.candidates
+        : result.candidates.skip(1).toList();
+    final chains = result.parsedChains;
 
     return SingleChildScrollView(
       physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 48),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Encrypted block
-          FadeTransition(
-            opacity: _cipherFade,
-            child: _EncryptedBlock(
-              ciphertext: result.ciphertext,
-              scanPos: _scanPos,
-              scanFade: _scanFade,
-              scanCtrl: _scanCtrl,
-            ),
-          ),
-
-          const SizedBox(height: 20),
-
-          // Decoded heading arrow
-          FadeTransition(
-            opacity: _decodeFade,
-            child: _DecodeArrow(),
-          ),
-
-          const SizedBox(height: 16),
-
-          // Decoded card with typewriter
-          SlideTransition(
-            position: _decodeSlide,
-            child: FadeTransition(
-              opacity: _decodeFade,
-              child: _DecodedCard(
-                candidate: top,
-                typewriterCtrl: _typewriterCtrl,
-                glowPulse: _glowPulse,
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 56),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: AppTheme.maxAnalysisWidth),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // 1. Encrypted block with full-card spectral scan sweep
+              FadeTransition(
+                opacity: _cipherFade,
+                child: _EncryptedCipherBlock(
+                  ciphertext: result.ciphertext,
+                  scanProgress: _scanProgress,
+                ),
               ),
-            ),
-          ),
 
-          const SizedBox(height: 20),
+              const SizedBox(height: 18),
 
-          // Method + key chips
-          FadeTransition(
-            opacity: _chipsFade,
-            child: _MethodRow(candidate: top),
-          ),
-
-          if (others.isNotEmpty) ...[
-            const SizedBox(height: 28),
-            FadeTransition(
-              opacity: _chipsFade,
-              child: _OthersSection(
-                others: others,
-                expanded: _showOthers,
-                onToggle: () => setState(() => _showOthers = !_showOthers),
+              // 2. Decrypted status divider
+              FadeTransition(
+                opacity: _decodeFade,
+                child: _DecryptDivider(
+                  isMultilayerBreakthrough: promoted != null,
+                ),
               ),
-            ),
-          ],
 
-          const SizedBox(height: 16),
-          FadeTransition(
-            opacity: _chipsFade,
-            child: Text(
-              'Processed in ${result.processingTimeMs}ms',
-              style: const TextStyle(color: _subtext, fontSize: 10, letterSpacing: 0.5),
-            ),
+              const SizedBox(height: 16),
+
+              // 3. Best Match Card with ScrambleDecryptText & Score Arc
+              SlideTransition(
+                position: _decodeSlide,
+                child: FadeTransition(
+                  opacity: _decodeFade,
+                  child: _DecodedHeroCard(
+                    candidate: top,
+                    scrambleProgress: _scrambleProgress,
+                    scoreProgress: _telemetryProgress,
+                    glowPulse: _glowPulse,
+                    isMultilayer: promoted != null,
+                    onReplay: _replayDecodeAnimation,
+                  ),
+                ),
+              ),
+
+              // 4. Staggered Telemetry, Multi-layer Chains, AI & Alternates
+              FadeTransition(
+                opacity: _telemetryProgress,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (chains.isNotEmpty) ...[
+                      const SizedBox(height: 20),
+                      MultilayerChainsSection(
+                        chains: chains,
+                        progress: _telemetryProgress,
+                      ),
+                    ],
+                    if (result.statisticalSummary.isNotEmpty) ...[
+                      const SizedBox(height: 20),
+                      StatisticalTelemetryCard(
+                        summary: result.statisticalSummary,
+                        detectedEncodings: result.detectedEncodings,
+                        progress: _telemetryProgress,
+                      ),
+                    ],
+                    if (result.aiExplanation != null &&
+                        result.aiExplanation!.trim().isNotEmpty) ...[
+                      const SizedBox(height: 20),
+                      _AiExplanationCard(explanation: result.aiExplanation!),
+                    ],
+                    if (others.isNotEmpty) ...[
+                      const SizedBox(height: 20),
+                      _OtherCandidatesAccordion(
+                        others: others,
+                        expanded: _showOthers,
+                        onToggle: () => setState(() => _showOthers = !_showOthers),
+                      ),
+                    ],
+                    const SizedBox(height: 24),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppTheme.card,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: AppTheme.border),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.speed_rounded,
+                                size: 13,
+                                color: AppTheme.primaryCyan,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                'Processed in ${result.processingTimeMs} ms',
+                                style: AppTheme.monoStyle.copyWith(
+                                  color: AppTheme.textSecondary,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Spacer(),
+                        TextButton.icon(
+                          onPressed: () => Navigator.pop(context),
+                          icon: const Icon(Icons.add_rounded, size: 16),
+                          label: const Text('Decode Another'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
 }
 
-// ── Encrypted block with scan line ───────────────────────────────────────────
+// ── Encrypted Ciphertext Block ────────────────────────────────────────────────
 
-class _EncryptedBlock extends StatelessWidget {
+class _EncryptedCipherBlock extends StatefulWidget {
   final String ciphertext;
-  final Animation<double> scanPos;
-  final Animation<double> scanFade;
-  final AnimationController scanCtrl;
-  const _EncryptedBlock({
+  final Animation<double> scanProgress;
+
+  const _EncryptedCipherBlock({
     required this.ciphertext,
-    required this.scanPos,
-    required this.scanFade,
-    required this.scanCtrl,
+    required this.scanProgress,
   });
+
+  @override
+  State<_EncryptedCipherBlock> createState() => _EncryptedCipherBlockState();
+}
+
+class _EncryptedCipherBlockState extends State<_EncryptedCipherBlock> {
+  bool _copied = false;
+
+  Future<void> _copy() async {
+    await Clipboard.setData(ClipboardData(text: widget.ciphertext));
+    setState(() => _copied = true);
+    await Future.delayed(const Duration(seconds: 2));
+    if (mounted) setState(() => _copied = false);
+  }
 
   @override
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: _amber.withOpacity(0.1),
-              borderRadius: BorderRadius.circular(4),
-              border: Border.all(color: _amber.withOpacity(0.4)),
-            ),
-            child: const Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.lock_outline, color: _amber, size: 10),
-                SizedBox(width: 4),
-                Text('ENCRYPTED', style: TextStyle(color: _amber, fontSize: 9, fontWeight: FontWeight.w700, letterSpacing: 1.2)),
-              ],
-            ),
-          ),
-        ]),
-        const SizedBox(height: 8),
-        Container(
-          width: double.infinity,
-          decoration: BoxDecoration(
-            color: _card,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: _amber.withOpacity(0.2)),
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: Stack(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Text(
-                    ciphertext,
+        Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+              decoration: BoxDecoration(
+                color: AppTheme.warningYellow.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: AppTheme.warningYellow.withValues(alpha: 0.4),
+                ),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.lock_outline, color: AppTheme.warningYellow, size: 11),
+                  SizedBox(width: 5),
+                  Text(
+                    'INTERCEPTED CIPHERTEXT',
                     style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 13,
-                      color: _subtext.withOpacity(0.8),
-                      height: 1.6,
+                      color: AppTheme.warningYellow,
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.2,
                     ),
                   ),
+                ],
+              ),
+            ),
+            const Spacer(),
+            Text(
+              '${widget.ciphertext.length} chars',
+              style: AppTheme.monoStyle.copyWith(
+                color: AppTheme.textMuted,
+                fontSize: 10.5,
+              ),
+            ),
+            const SizedBox(width: 8),
+            InkWell(
+              onTap: _copy,
+              borderRadius: BorderRadius.circular(6),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(
+                  _copied ? Icons.check_rounded : Icons.copy_rounded,
+                  size: 14,
+                  color: _copied ? AppTheme.successGreen : AppTheme.textMuted,
                 ),
-                // Scan line
-                AnimatedBuilder(
-                  animation: scanPos,
-                  builder: (_, __) {
-                    if (!scanCtrl.isAnimating && scanCtrl.value == 0) {
-                      return const SizedBox.shrink();
-                    }
-                    return Positioned(
-                      top: scanPos.value * 80,
-                      left: 0, right: 0,
-                      child: FadeTransition(
-                        opacity: scanFade,
-                        child: Container(
-                          height: 2,
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              colors: [
-                                Colors.transparent,
-                                _cyan.withOpacity(0.9),
-                                _purple.withOpacity(0.9),
-                                Colors.transparent,
-                              ],
-                            ),
-                            boxShadow: [BoxShadow(color: _cyan.withOpacity(0.6), blurRadius: 8, spreadRadius: 1)],
-                          ),
-                        ),
-                      ),
-                    );
-                  },
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: ScanSweepOverlay(
+            progress: widget.scanProgress,
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: AppTheme.glassPanel(
+                color: AppTheme.card,
+                borderColor: AppTheme.warningYellow.withValues(alpha: 0.24),
+                radius: 14,
+              ),
+              child: SelectableText(
+                widget.ciphertext,
+                style: AppTheme.monoStyle.copyWith(
+                  fontSize: 13,
+                  color: AppTheme.textSecondary,
+                  height: 1.6,
                 ),
-              ],
+              ),
             ),
           ),
         ),
@@ -458,66 +708,105 @@ class _EncryptedBlock extends StatelessWidget {
   }
 }
 
-// ── Decode arrow divider ──────────────────────────────────────────────────────
+// ── Decrypted Divider ─────────────────────────────────────────────────────────
 
-class _DecodeArrow extends StatelessWidget {
+class _DecryptDivider extends StatelessWidget {
+  final bool isMultilayerBreakthrough;
+  const _DecryptDivider({required this.isMultilayerBreakthrough});
+
   @override
   Widget build(BuildContext context) {
-    return Row(children: [
-      Expanded(
-        child: Container(
-          height: 1,
-          decoration: BoxDecoration(
-            gradient: LinearGradient(colors: [Colors.transparent, _green.withOpacity(0.4)]),
+    final color =
+        isMultilayerBreakthrough ? AppTheme.purple : AppTheme.successGreen;
+    final label =
+        isMultilayerBreakthrough ? 'MULTI-LAYER BREAKTHROUGH' : 'DECRYPTED';
+
+    return Row(
+      children: [
+        Expanded(
+          child: Container(
+            height: 1,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [Colors.transparent, color.withValues(alpha: 0.45)],
+              ),
+            ),
           ),
         ),
-      ),
-      const SizedBox(width: 10),
-      Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(
-          color: _green.withOpacity(0.1),
-          borderRadius: BorderRadius.circular(4),
-          border: Border.all(color: _green.withOpacity(0.4)),
-        ),
-        child: const Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.lock_open, color: _green, size: 10),
-            SizedBox(width: 4),
-            Text('DECRYPTED', style: TextStyle(color: _green, fontSize: 9, fontWeight: FontWeight.w700, letterSpacing: 1.2)),
-          ],
-        ),
-      ),
-      const SizedBox(width: 10),
-      Expanded(
-        child: Container(
-          height: 1,
+        const SizedBox(width: 10),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
           decoration: BoxDecoration(
-            gradient: LinearGradient(colors: [_green.withOpacity(0.4), Colors.transparent]),
+            color: color.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: color.withValues(alpha: 0.45)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                isMultilayerBreakthrough
+                    ? Icons.auto_awesome_rounded
+                    : Icons.lock_open_rounded,
+                color: color,
+                size: 11,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: TextStyle(
+                  color: color,
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.3,
+                ),
+              ),
+            ],
           ),
         ),
-      ),
-    ]);
+        const SizedBox(width: 10),
+        Expanded(
+          child: Container(
+            height: 1,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [color.withValues(alpha: 0.45), Colors.transparent],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 }
 
-// ── Decoded card with typewriter ──────────────────────────────────────────────
+// ── Decoded Plaintext Hero Card ───────────────────────────────────────────────
 
-class _DecodedCard extends StatefulWidget {
+class _DecodedHeroCard extends StatefulWidget {
   final CipherCandidate candidate;
-  final AnimationController typewriterCtrl;
+  final Animation<double> scrambleProgress;
+  final Animation<double> scoreProgress;
   final Animation<double> glowPulse;
-  const _DecodedCard({required this.candidate, required this.typewriterCtrl, required this.glowPulse});
+  final bool isMultilayer;
+  final VoidCallback onReplay;
+
+  const _DecodedHeroCard({
+    required this.candidate,
+    required this.scrambleProgress,
+    required this.scoreProgress,
+    required this.glowPulse,
+    required this.isMultilayer,
+    required this.onReplay,
+  });
 
   @override
-  State<_DecodedCard> createState() => _DecodedCardState();
+  State<_DecodedHeroCard> createState() => _DecodedHeroCardState();
 }
 
-class _DecodedCardState extends State<_DecodedCard> {
+class _DecodedHeroCardState extends State<_DecodedHeroCard> {
   bool _copied = false;
 
-  void _copy() async {
+  Future<void> _copy() async {
     await Clipboard.setData(ClipboardData(text: widget.candidate.plaintext));
     setState(() => _copied = true);
     await Future.delayed(const Duration(seconds: 2));
@@ -526,296 +815,203 @@ class _DecodedCardState extends State<_DecodedCard> {
 
   @override
   Widget build(BuildContext context) {
-    final fullText = widget.candidate.plaintext;
+    final c = widget.candidate;
+    final accent = AppTheme.confidenceColor(c.confidence);
+    final keyStr = c.formattedKey;
 
     return AnimatedBuilder(
-      animation: Listenable.merge([widget.typewriterCtrl, widget.glowPulse]),
-      builder: (_, __) {
-        final visibleCount = (widget.typewriterCtrl.value * fullText.length).round().clamp(0, fullText.length);
-        final displayText = fullText.substring(0, visibleCount);
-        final isTyping = widget.typewriterCtrl.isAnimating;
-        final glowR = widget.glowPulse.value;
-
-        return Container(
-          width: double.infinity,
-          decoration: BoxDecoration(
-            color: _card,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: _green.withOpacity(0.35), width: 1.5),
-            boxShadow: [BoxShadow(color: _green.withOpacity(0.12), blurRadius: glowR, spreadRadius: 1)],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Header
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                decoration: BoxDecoration(
-                  color: _green.withOpacity(0.07),
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
-                ),
-                child: Row(children: [
-                  Container(
-                    width: 7, height: 7,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: _green,
-                      boxShadow: [BoxShadow(color: _green.withOpacity(0.7), blurRadius: 6)],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  const Text('BEST MATCH', style: TextStyle(color: _green, fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 1.5)),
-                  const Spacer(),
-                  _ConfidenceBadge(confidence: widget.candidate.confidence),
-                ]),
-              ),
-              // Typewriter text
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-                child: RichText(
-                  text: TextSpan(
-                    children: [
-                      TextSpan(
-                        text: displayText,
-                        style: const TextStyle(
-                          color: _text,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w500,
-                          height: 1.75,
-                          fontFamily: 'monospace',
-                        ),
-                      ),
-                      if (isTyping)
-                        WidgetSpan(
-                          child: Container(
-                            width: 2, height: 18,
-                            margin: const EdgeInsets.only(left: 1, bottom: 2),
-                            color: _cyan,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-              // Copy button
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
-                child: GestureDetector(
-                  onTap: _copy,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                    decoration: BoxDecoration(
-                      color: _copied ? _green.withOpacity(0.12) : _card,
-                      borderRadius: BorderRadius.circular(7),
-                      border: Border.all(
-                        color: _copied ? _green.withOpacity(0.5) : _border,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(_copied ? Icons.check : Icons.copy_outlined,
-                            size: 13, color: _copied ? _green : _subtext),
-                        const SizedBox(width: 6),
-                        Text(_copied ? 'Copied!' : 'Copy text',
-                            style: TextStyle(color: _copied ? _green : _subtext, fontSize: 11, fontWeight: FontWeight.w500)),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
-
-// ── Confidence badge ──────────────────────────────────────────────────────────
-
-class _ConfidenceBadge extends StatelessWidget {
-  final String confidence;
-  const _ConfidenceBadge({required this.confidence});
-
-  @override
-  Widget build(BuildContext context) {
-    final Color color;
-    final String label;
-    switch (confidence) {
-      case 'high':     color = _green; label = 'High Confidence'; break;
-      case 'likely':   color = _amber; label = 'Likely'; break;
-      case 'possible': color = const Color(0xFFFF9800); label = 'Possible'; break;
-      default:         color = _subtext; label = 'Unknown';
-    }
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withOpacity(0.1),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withOpacity(0.4)),
-      ),
-      child: Text(label, style: TextStyle(color: color, fontSize: 10, fontWeight: FontWeight.w700)),
-    );
-  }
-}
-
-// ── Method / key chips ────────────────────────────────────────────────────────
-
-class _MethodRow extends StatelessWidget {
-  final CipherCandidate candidate;
-  const _MethodRow({required this.candidate});
-
-  @override
-  Widget build(BuildContext context) {
-    final keyStr = candidate.key?.toString() ?? '';
-    final showKey = keyStr.isNotEmpty && keyStr.length < 50;
-
-    return Wrap(
-      spacing: 8, runSpacing: 8,
-      children: [
-        _InfoChip(
-          icon: Icons.lock_open_outlined,
-          label: _friendlyName(candidate.cipherType),
-          color: _purple,
-        ),
-        if (showKey)
-          _InfoChip(
-            icon: Icons.key_outlined,
-            label: 'Key: $keyStr',
-            color: _cyan,
-          ),
-      ],
-    );
-  }
-}
-
-class _InfoChip extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final Color color;
-  const _InfoChip({required this.icon, required this.label, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: color.withOpacity(0.07),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withOpacity(0.3)),
-      ),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        Icon(icon, size: 12, color: color),
-        const SizedBox(width: 6),
-        Text(label, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600)),
-      ]),
-    );
-  }
-}
-
-// ── Others section ────────────────────────────────────────────────────────────
-
-class _OthersSection extends StatelessWidget {
-  final List<CipherCandidate> others;
-  final bool expanded;
-  final VoidCallback onToggle;
-  const _OthersSection({required this.others, required this.expanded, required this.onToggle});
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        GestureDetector(
-          onTap: onToggle,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: BoxDecoration(
-              color: _card,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: _border),
+      animation: widget.glowPulse,
+      builder: (_, child) => Container(
+        width: double.infinity,
+        decoration: AppTheme.glassPanel(
+          color: AppTheme.card,
+          borderColor: accent.withValues(alpha: 0.45),
+          borderWidth: 1.5,
+          radius: 18,
+          shadows: [
+            BoxShadow(
+              color: accent.withValues(alpha: 0.14),
+              blurRadius: widget.glowPulse.value,
+              spreadRadius: 1,
             ),
-            child: Row(children: [
-              const Text('Other possibilities',
-                  style: TextStyle(color: _subtext, fontSize: 12, fontWeight: FontWeight.w500)),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
-                decoration: BoxDecoration(
-                  color: _purple.withOpacity(0.15),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text('${others.length}',
-                    style: const TextStyle(color: _purple, fontSize: 10, fontWeight: FontWeight.w700)),
-              ),
-              const Spacer(),
-              AnimatedRotation(
-                turns: expanded ? 0.5 : 0,
-                duration: const Duration(milliseconds: 200),
-                child: const Icon(Icons.keyboard_arrow_down, color: _subtext, size: 16),
-              ),
-            ]),
-          ),
+          ],
         ),
-        AnimatedCrossFade(
-          duration: const Duration(milliseconds: 250),
-          crossFadeState: expanded ? CrossFadeState.showSecond : CrossFadeState.showFirst,
-          firstChild: const SizedBox.shrink(),
-          secondChild: Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Column(children: others.map((c) => _OtherCard(candidate: c)).toList()),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _OtherCard extends StatelessWidget {
-  final CipherCandidate candidate;
-  const _OtherCard({required this.candidate});
-
-  @override
-  Widget build(BuildContext context) {
-    final keyStr = candidate.key?.toString() ?? '';
-    final showKey = keyStr.isNotEmpty && keyStr.length < 40;
-
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(bottom: 6),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: _card,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: _border),
+        child: child,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(children: [
-            Text(_friendlyName(candidate.cipherType),
-                style: const TextStyle(color: _subtext, fontSize: 11, fontWeight: FontWeight.w600)),
-            if (showKey) ...[
-              const SizedBox(width: 8),
-              Text('key: $keyStr',
-                  style: const TextStyle(color: _cyan, fontSize: 10, fontFamily: 'monospace')),
-            ],
-            const Spacer(),
-            Text(candidate.languageScore.toStringAsFixed(3),
-                style: const TextStyle(color: _subtext, fontSize: 10)),
-          ]),
-          const SizedBox(height: 6),
-          Text(
-            candidate.plaintext.length > 100
-                ? '${candidate.plaintext.substring(0, 100)}…'
-                : candidate.plaintext,
-            style: const TextStyle(
-              color: _text,
-              fontSize: 12,
-              fontFamily: 'monospace',
-              height: 1.5,
+          // Header bar with mini rotor, title, confidence pill & radial score arc
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: 0.08),
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+              border: Border(
+                bottom: BorderSide(color: accent.withValues(alpha: 0.18)),
+              ),
+            ),
+            child: Row(
+              children: [
+                const CipherRotorEmblem(state: RotorState.unlocked, size: 38),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.isMultilayer
+                            ? 'MULTI-LAYER SOLUTION'
+                            : 'BEST DECRYPTION MATCH',
+                        style: TextStyle(
+                          color: accent,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 1.4,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        widget.isMultilayer
+                            ? c.cipherType
+                            : AppTheme.friendlyCipherName(c.cipherType),
+                        style: const TextStyle(
+                          color: AppTheme.textPrimary,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    _ConfidenceBadge(confidence: c.confidence),
+                  ],
+                ),
+                const SizedBox(width: 12),
+                AnimatedScoreArc(
+                  score: c.languageScore,
+                  color: accent,
+                  progress: widget.scoreProgress,
+                  size: 48,
+                ),
+              ],
+            ),
+          ),
+
+          // Scramble-to-lock plaintext reveal
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 18, 18, 14),
+            child: ScrambleDecryptText(
+              text: c.plaintext,
+              progress: widget.scrambleProgress,
+              style: AppTheme.monoStyle.copyWith(
+                color: AppTheme.textPrimary,
+                fontSize: 15.5,
+                fontWeight: FontWeight.w500,
+                height: 1.75,
+              ),
+            ),
+          ),
+
+          // Method, Key & Action Row
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (c.explanation.isNotEmpty) ...[
+                  Text(
+                    c.explanation,
+                    style: const TextStyle(
+                      color: AppTheme.textSecondary,
+                      fontSize: 12.5,
+                      height: 1.45,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (keyStr.isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTheme.primaryCyan.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: AppTheme.primaryCyan.withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.key_rounded,
+                              size: 13,
+                              color: AppTheme.primaryCyan,
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                'Key: $keyStr',
+                                style: AppTheme.monoStyle.copyWith(
+                                  color: AppTheme.cyanBright,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    _CopyPillButton(copied: _copied, onTap: _copy),
+                    InkWell(
+                      onTap: widget.onReplay,
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTheme.cardElevated,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: AppTheme.border),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.replay_rounded,
+                              size: 13,
+                              color: AppTheme.textSecondary,
+                            ),
+                            SizedBox(width: 5),
+                            Text(
+                              'Replay',
+                              style: TextStyle(
+                                color: AppTheme.textSecondary,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
         ],
@@ -824,51 +1020,438 @@ class _OtherCard extends StatelessWidget {
   }
 }
 
-// ── Glow button ───────────────────────────────────────────────────────────────
-
-class _GlowButton extends StatelessWidget {
-  final String label;
+class _CopyPillButton extends StatelessWidget {
+  final bool copied;
   final VoidCallback onTap;
-  const _GlowButton({required this.label, required this.onTap});
+  const _CopyPillButton({required this.copied, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: copied
+              ? AppTheme.successGreen.withValues(alpha: 0.14)
+              : AppTheme.cardElevated,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: copied
+                ? AppTheme.successGreen.withValues(alpha: 0.5)
+                : AppTheme.border,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              copied ? Icons.check_rounded : Icons.copy_rounded,
+              size: 13,
+              color: copied ? AppTheme.successGreen : AppTheme.textSecondary,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              copied ? 'Copied!' : 'Copy Plaintext',
+              style: TextStyle(
+                color: copied ? AppTheme.successGreen : AppTheme.textSecondary,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ConfidenceBadge extends StatelessWidget {
+  final String confidence;
+  const _ConfidenceBadge({required this.confidence});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = AppTheme.confidenceColor(confidence);
+    final label = AppTheme.confidenceLabel(confidence);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: color.withValues(alpha: 0.4)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: color,
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+}
+
+// ── AI Cryptanalysis Explanation Card ─────────────────────────────────────────
+
+class _AiExplanationCard extends StatefulWidget {
+  final String explanation;
+  const _AiExplanationCard({required this.explanation});
+
+  @override
+  State<_AiExplanationCard> createState() => _AiExplanationCardState();
+}
+
+class _AiExplanationCardState extends State<_AiExplanationCard> {
+  bool _copied = false;
+
+  Future<void> _copy() async {
+    await Clipboard.setData(ClipboardData(text: widget.explanation));
+    setState(() => _copied = true);
+    await Future.delayed(const Duration(seconds: 2));
+    if (mounted) setState(() => _copied = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(18),
+      decoration: AppTheme.glassPanel(
+        color: const Color(0xFF111428),
+        borderColor: AppTheme.purple.withValues(alpha: 0.45),
+        radius: 16,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: AppTheme.purple.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(
+                  Icons.psychology_rounded,
+                  color: AppTheme.cyanBright,
+                  size: 16,
+                ),
+              ),
+              const SizedBox(width: 10),
+              const Text(
+                'AI MATHEMATICAL REASONING',
+                style: TextStyle(
+                  color: AppTheme.cyanBright,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.4,
+                ),
+              ),
+              const Spacer(),
+              IconButton(
+                onPressed: _copy,
+                tooltip: 'Copy explanation',
+                icon: Icon(
+                  _copied ? Icons.check_rounded : Icons.copy_rounded,
+                  size: 15,
+                  color: _copied ? AppTheme.successGreen : AppTheme.textMuted,
+                ),
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                padding: EdgeInsets.zero,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          SelectableText(
+            widget.explanation,
+            style: const TextStyle(
+              color: AppTheme.textPrimary,
+              fontSize: 13.5,
+              height: 1.65,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ── Other Candidates Accordion ────────────────────────────────────────────────
+
+class _OtherCandidatesAccordion extends StatelessWidget {
+  final List<CipherCandidate> others;
+  final bool expanded;
+  final VoidCallback onToggle;
+
+  const _OtherCandidatesAccordion({
+    required this.others,
+    required this.expanded,
+    required this.onToggle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Material(
+          color: AppTheme.card,
+          borderRadius: BorderRadius.circular(12),
+          child: InkWell(
+            onTap: onToggle,
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppTheme.border),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.layers_outlined,
+                    size: 16,
+                    color: AppTheme.textSecondary,
+                  ),
+                  const SizedBox(width: 10),
+                  const Text(
+                    'Alternative Candidates',
+                    style: TextStyle(
+                      color: AppTheme.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppTheme.purple.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      '${others.length}',
+                      style: const TextStyle(
+                        color: AppTheme.purple,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  AnimatedRotation(
+                    turns: expanded ? 0.5 : 0,
+                    duration: const Duration(milliseconds: 220),
+                    child: const Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      color: AppTheme.textSecondary,
+                      size: 20,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        AnimatedCrossFade(
+          duration: const Duration(milliseconds: 280),
+          sizeCurve: Curves.easeOutCubic,
+          crossFadeState:
+              expanded ? CrossFadeState.showSecond : CrossFadeState.showFirst,
+          firstChild: const SizedBox.shrink(),
+          secondChild: Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Column(
+              children: others.map((c) => _CandidateTile(candidate: c)).toList(),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _CandidateTile extends StatefulWidget {
+  final CipherCandidate candidate;
+  const _CandidateTile({required this.candidate});
+
+  @override
+  State<_CandidateTile> createState() => _CandidateTileState();
+}
+
+class _CandidateTileState extends State<_CandidateTile> {
+  bool _showFull = false;
+  bool _copied = false;
+
+  Future<void> _copy() async {
+    await Clipboard.setData(ClipboardData(text: widget.candidate.plaintext));
+    setState(() => _copied = true);
+    await Future.delayed(const Duration(seconds: 2));
+    if (mounted) setState(() => _copied = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.candidate;
+    final accent = AppTheme.confidenceColor(c.confidence);
+    final keyStr = c.formattedKey;
+    final preview = !_showFull && c.plaintext.length > 120
+        ? '${c.plaintext.substring(0, 120)}…'
+        : c.plaintext;
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(14),
+      decoration: AppTheme.glassPanel(
+        color: AppTheme.cardElevated,
+        borderColor: AppTheme.border,
+        radius: 12,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      AppTheme.friendlyCipherName(c.cipherType),
+                      style: const TextStyle(
+                        color: AppTheme.textPrimary,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (keyStr.isNotEmpty)
+                      Text(
+                        'key: $keyStr',
+                        style: AppTheme.monoStyle.copyWith(
+                          color: AppTheme.primaryCyan,
+                          fontSize: 11,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              Text(
+                '${(c.languageScore * 100).round()}%',
+                style: AppTheme.monoStyle.copyWith(
+                  color: accent,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(width: 6),
+              IconButton(
+                onPressed: _copy,
+                tooltip: 'Copy candidate text',
+                icon: Icon(
+                  _copied ? Icons.check_rounded : Icons.copy_rounded,
+                  size: 14,
+                  color: _copied ? AppTheme.successGreen : AppTheme.textMuted,
+                ),
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                padding: EdgeInsets.zero,
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(2),
+            child: LinearProgressIndicator(
+              value: c.languageScore.clamp(0.0, 1.0),
+              minHeight: 3,
+              backgroundColor: AppTheme.border,
+              valueColor: AlwaysStoppedAnimation(accent),
+            ),
+          ),
+          const SizedBox(height: 10),
+          GestureDetector(
+            onTap: c.plaintext.length > 120
+                ? () => setState(() => _showFull = !_showFull)
+                : null,
+            child: SelectableText(
+              preview,
+              style: AppTheme.monoStyle.copyWith(
+                color: AppTheme.textSecondary,
+                fontSize: 12.5,
+                height: 1.55,
+              ),
+            ),
+          ),
+          if (c.explanation.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              c.explanation,
+              style: const TextStyle(color: AppTheme.textMuted, fontSize: 11),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ActionGlowButton extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final VoidCallback onTap;
+
+  const _ActionGlowButton({
+    required this.label,
+    required this.icon,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(10),
-          gradient: const LinearGradient(colors: [_purple, _cyan]),
-          boxShadow: [BoxShadow(color: _purple.withOpacity(0.4), blurRadius: 16, offset: const Offset(0, 4))],
+          gradient: const LinearGradient(
+            colors: [AppTheme.purple, AppTheme.primaryCyan],
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: AppTheme.purple.withValues(alpha: 0.35),
+              blurRadius: 16,
+              offset: const Offset(0, 4),
+            ),
+          ],
         ),
-        child: Text(label, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: Colors.white, size: 16),
+            const SizedBox(width: 8),
+            Text(
+              label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w700,
+                fontSize: 13,
+              ),
+            ),
+          ],
+        ),
       ),
     );
-  }
-}
-
-// ── Cipher friendly names ─────────────────────────────────────────────────────
-
-String _friendlyName(String cipherType) {
-  switch (cipherType.toLowerCase()) {
-    case 'caesar':         return 'Alphabet Shift (Caesar)';
-    case 'rot13':          return 'Flip 13 Letters (ROT-13)';
-    case 'rot5':           return 'Flip 5 Numbers (ROT-5)';
-    case 'rot18':          return 'Flip Letters & Numbers (ROT-18)';
-    case 'rot47':          return 'Flip Everything (ROT-47)';
-    case 'atbash':         return 'Mirror Alphabet (Atbash)';
-    case 'affine':         return 'Math Shuffle (Affine)';
-    case 'vigenere':       return 'Password Cipher (Vigenère)';
-    case 'monoalphabetic': return 'Letter Swap Cipher';
-    case 'playfair':       return 'Grid Cipher (Playfair)';
-    case 'rail_fence':     return 'Zigzag Cipher (Rail Fence)';
-    case 'columnar':       return 'Column Shuffle Cipher';
-    case 'base64':         return 'Computer Text Code (Base64)';
-    case 'hex':            return 'Number Code (Hex)';
-    case 'binary':         return 'Computer On/Off Code (Binary)';
-    case 'morse':          return 'Dot-Dash Code (Morse)';
-    case 'url_encoding':   return 'Web Link Code (URL)';
-    default:               return cipherType.toUpperCase();
   }
 }

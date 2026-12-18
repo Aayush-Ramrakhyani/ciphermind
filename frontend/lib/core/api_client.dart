@@ -1,6 +1,6 @@
 /*
  * CipherMind API client.
- * Handles JWT auth, token refresh, and all API calls.
+ * Handles JWT auth, token refresh, profile access, and all analysis API calls.
  */
 
 import 'package:dio/dio.dart';
@@ -10,15 +10,17 @@ import 'constants.dart';
 
 class ApiClient {
   late final Dio _dio;
-  final FlutterSecureStorage _storage = const FlutterSecureStorage();
+  final FlutterSecureStorage _storage;
 
-  ApiClient() {
-    _dio = Dio(BaseOptions(
-      baseUrl: AppConstants.baseUrl,
-      connectTimeout: AppConstants.connectTimeout,
-      receiveTimeout: AppConstants.receiveTimeout,
-      headers: {'Content-Type': 'application/json'},
-    ));
+  ApiClient({FlutterSecureStorage? storage, Dio? dio})
+      : _storage = storage ?? const FlutterSecureStorage() {
+    _dio = dio ??
+        Dio(BaseOptions(
+          baseUrl: AppConstants.baseUrl,
+          connectTimeout: AppConstants.connectTimeout,
+          receiveTimeout: AppConstants.receiveTimeout,
+          headers: {'Content-Type': 'application/json'},
+        ));
 
     _dio.interceptors.add(
       InterceptorsWrapper(
@@ -43,7 +45,10 @@ class ApiClient {
     DioException err,
     ErrorInterceptorHandler handler,
   ) async {
-    if (err.response?.statusCode == 401) {
+    final path = err.requestOptions.path;
+    final isAuthEndpoint =
+        path.contains('/auth/login/') || path.contains('/auth/token/refresh/');
+    if (err.response?.statusCode == 401 && !isAuthEndpoint) {
       final refreshed = await _refreshToken();
       if (refreshed) {
         final token = await _storage.read(key: AppConstants.accessTokenKey);
@@ -76,6 +81,7 @@ class ApiClient {
     });
     await _storage.write(key: AppConstants.accessTokenKey, value: response.data['access']);
     await _storage.write(key: AppConstants.refreshTokenKey, value: response.data['refresh']);
+    await _storage.write(key: AppConstants.userEmailKey, value: email);
   }
 
   Future<Map<String, dynamic>> register(String email, String username, String password) async {
@@ -87,7 +93,8 @@ class ApiClient {
     });
     await _storage.write(key: AppConstants.accessTokenKey, value: response.data['tokens']['access']);
     await _storage.write(key: AppConstants.refreshTokenKey, value: response.data['tokens']['refresh']);
-    return response.data;
+    await _storage.write(key: AppConstants.userEmailKey, value: email);
+    return response.data as Map<String, dynamic>;
   }
 
   Future<void> logout() async {
@@ -104,23 +111,61 @@ class ApiClient {
     return await _storage.read(key: AppConstants.accessTokenKey) != null;
   }
 
+  Future<String?> savedEmail() async {
+    return _storage.read(key: AppConstants.userEmailKey);
+  }
+
+  Future<Map<String, dynamic>> getProfile() async {
+    final response = await _dio.get('/auth/profile/');
+    return response.data as Map<String, dynamic>;
+  }
+
   Future<Map<String, dynamic>> submitAnalysis(String ciphertext) async {
     final response = await _dio.post('/analysis/', data: {'ciphertext': ciphertext});
-    return response.data;
+    return response.data as Map<String, dynamic>;
   }
 
   Future<Map<String, dynamic>> getAnalysisJob(String jobId) async {
     final response = await _dio.get('/analysis/$jobId/');
-    return response.data;
+    return response.data as Map<String, dynamic>;
   }
 
   Future<List<dynamic>> listAnalysisJobs() async {
     final response = await _dio.get('/analysis/list/');
-    return response.data['results'] ?? response.data;
+    if (response.data is Map && response.data['results'] != null) {
+      return response.data['results'] as List<dynamic>;
+    }
+    return response.data as List<dynamic>;
   }
 
   Future<Map<String, dynamic>> playground(String ciphertext) async {
     final response = await _dio.post('/playground/', data: {'ciphertext': ciphertext});
-    return response.data;
+    return response.data as Map<String, dynamic>;
+  }
+
+  /// Extracts a human-friendly message from Dio / Django DRF error envelopes.
+  static String formatError(Object err) {
+    if (err is DioException) {
+      if (err.type == DioExceptionType.connectionTimeout ||
+          err.type == DioExceptionType.receiveTimeout) {
+        return 'Connection timed out while contacting the CipherMind server.';
+      }
+      if (err.type == DioExceptionType.connectionError) {
+        return 'Cannot reach CipherMind API (${AppConstants.baseUrl}). Ensure the backend is running.';
+      }
+      final data = err.response?.data;
+      if (data is Map) {
+        final inner = data['error'] is Map ? data['error'] as Map : data;
+        final detail = inner['detail'];
+        if (detail is String && detail.isNotEmpty) return detail;
+        if (detail is Map && detail.isNotEmpty) {
+          final first = detail.values.first;
+          if (first is List && first.isNotEmpty) return first.first.toString();
+          return first.toString();
+        }
+      }
+      return err.message ?? 'Network request failed (${err.response?.statusCode ?? 'unknown'})';
+    }
+    return err.toString();
   }
 }
